@@ -392,6 +392,7 @@ mod tests {
             port: Some("COM123".into()),
             channel: 6,
             rtl8821cu_width_mhz: None,
+            rtl8821cu_fallback_from_mhz: None,
             rtl8821cu_startup: None,
             target: Some("esp32s3".into()),
             awdl0: true,

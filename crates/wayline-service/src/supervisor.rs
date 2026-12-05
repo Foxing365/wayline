@@ -56,14 +56,13 @@ pub struct Supervisor<B: Backend> {
 
 impl<B: Backend> Supervisor<B> {
     pub fn new(backend: B, config: Config, config_path: PathBuf) -> Self {
-        let width_trial = config.radio_backend == RadioBackend::Rtl8821cu
-            && config.rtl8821cu_width_mhz != RTL8821CU_DEFAULT_WIDTH_MHZ;
         let status = Status {
             state: "stopped".into(),
             port: (config.radio_backend == RadioBackend::Rtl8821cu).then(|| RTL8821CU_PORT.into()),
             channel: config.channel,
             rtl8821cu_width_mhz: (config.radio_backend == RadioBackend::Rtl8821cu)
                 .then_some(config.rtl8821cu_width_mhz),
+            rtl8821cu_fallback_from_mhz: None,
             rtl8821cu_startup: None,
             target: None,
             awdl0: false,
@@ -78,7 +77,7 @@ impl<B: Backend> Supervisor<B> {
             status,
             stopping: None,
             switching_channel: None,
-            width_trial,
+            width_trial: false,
             shutdown: false,
             maintenance: false,
             retry_at: Duration::ZERO,
@@ -160,12 +159,22 @@ impl<B: Backend> Supervisor<B> {
                 "switch to channel 6 before changing the radio port, then confirm the new board capabilities",
             ));
         }
-        if next != self.config {
+        let retry_width = self.status.rtl8821cu_fallback_from_mhz.is_some()
+            && (matches!(req.cmd.as_str(), SET_RADIO | SET_RTL8821CU_WIDTH)
+                || (req.cmd == "start" && !self.config.enabled));
+        if next != self.config || retry_width {
             // Commit before changing the live process. Invalid/unwritable settings
             // leave both the saved config and the running child untouched.
-            next.save(&self.config_path)?;
+            if next != self.config {
+                next.save(&self.config_path)?;
+            }
             let channel_changed = next.channel != self.config.channel;
-            let width_changed = next.rtl8821cu_width_mhz != self.config.rtl8821cu_width_mhz;
+            let saved_width_changed = next.rtl8821cu_width_mhz != self.config.rtl8821cu_width_mhz;
+            let width_changed = (saved_width_changed || channel_changed || retry_width)
+                && self
+                    .status
+                    .rtl8821cu_width_mhz
+                    .is_some_and(|width| width != next.rtl8821cu_width_mhz);
             let hot_switch = channel_changed
                 && !port_changed
                 && next.radio_backend == RadioBackend::Rtl8821cu
@@ -183,11 +192,11 @@ impl<B: Backend> Supervisor<B> {
             self.config = next;
             self.status.enabled = self.config.enabled;
             self.status.channel = self.config.channel;
-            if width_changed {
-                self.status.rtl8821cu_width_mhz = Some(self.config.rtl8821cu_width_mhz);
-            }
-            if width_changed || channel_changed {
-                self.width_trial = self.config.rtl8821cu_width_mhz != RTL8821CU_DEFAULT_WIDTH_MHZ;
+            if saved_width_changed || channel_changed || retry_width {
+                self.status.rtl8821cu_fallback_from_mhz = None;
+                if let Some(width) = &mut self.status.rtl8821cu_width_mhz {
+                    *width = self.config.rtl8821cu_width_mhz;
+                }
             }
             if hot_switch {
                 self.status.rtl8821cu_startup = None;
@@ -280,20 +289,11 @@ impl<B: Backend> Supervisor<B> {
             return;
         }
         let requested = self.config.rtl8821cu_width_mhz;
-        let mut baseline = self.config.clone();
-        baseline.rtl8821cu_width_mhz = RTL8821CU_DEFAULT_WIDTH_MHZ;
-        let fallback = match baseline.save(&self.config_path) {
-            Ok(()) => {
-                self.config = baseline;
-                self.status.rtl8821cu_width_mhz = Some(RTL8821CU_DEFAULT_WIDTH_MHZ);
-                format!("; RTL8821CU {requested} MHz startup failed, reverting to 20 MHz")
-            }
-            Err(error) => format!("; could not save the 20 MHz fallback for RTL8821CU: {error}"),
-        };
-        self.status
-            .error
-            .get_or_insert_default()
-            .push_str(&fallback);
+        self.status.rtl8821cu_width_mhz = Some(RTL8821CU_DEFAULT_WIDTH_MHZ);
+        self.status.rtl8821cu_fallback_from_mhz = Some(requested);
+        self.status.error.get_or_insert_default().push_str(&format!(
+            ". RTL8821CU {requested} MHz startup failed, retrying at {RTL8821CU_DEFAULT_WIDTH_MHZ} MHz for this service session"
+        ));
     }
 
     pub fn tick(&mut self, now: Duration) {
@@ -450,7 +450,13 @@ impl<B: Backend> Supervisor<B> {
             self.retry_at = now + RETRY_MIN;
             return;
         };
-        match self.backend.spawn(&self.config, &port) {
+        let mut launch_config = self.config.clone();
+        if self.status.rtl8821cu_fallback_from_mhz.is_some() {
+            launch_config.rtl8821cu_width_mhz = RTL8821CU_DEFAULT_WIDTH_MHZ;
+        }
+        self.width_trial = launch_config.radio_backend == RadioBackend::Rtl8821cu
+            && launch_config.rtl8821cu_width_mhz != RTL8821CU_DEFAULT_WIDTH_MHZ;
+        match self.backend.spawn(&launch_config, &port) {
             Ok(child) => {
                 self.child = Some(child);
                 self.started_at = now;
@@ -612,6 +618,7 @@ mod tests {
             port: Some("COM4".into()),
             channel: 6,
             rtl8821cu_width_mhz: None,
+            rtl8821cu_fallback_from_mhz: None,
             rtl8821cu_startup: None,
             target: target.map(str::to_owned),
             awdl0,
@@ -986,9 +993,10 @@ mod tests {
         let status = s.status();
         assert_eq!(status.state, "error");
         assert_eq!((status.channel, status.rtl8821cu_width_mhz), (44, Some(20)));
+        assert_eq!(status.rtl8821cu_fallback_from_mhz, Some(80));
         assert!(status.error.unwrap().contains("80 MHz startup failed"));
         let saved = Config::load(&path).unwrap();
-        assert_eq!((saved.channel, saved.rtl8821cu_width_mhz), (44, 20));
+        assert_eq!((saved.channel, saved.rtl8821cu_width_mhz), (44, 80));
         obs.borrow_mut().usb_target_pending = false;
         s.tick(secs(6));
         s.tick(secs(7));
@@ -996,10 +1004,19 @@ mod tests {
         assert_eq!(obs.borrow().usb_start_widths, vec![20, 80, 20]);
         assert_eq!(obs.borrow().stops, 1);
         assert_eq!(obs.borrow().starts[2], (RTL8821CU_PORT.into(), 44));
+
+        let status = s.command(
+            request(r#"{"cmd":"set-radio","channel":44,"rtl8821cuWidthMhz":20}"#),
+            secs(8),
+        );
+        assert_eq!(status.state, "running");
+        assert_eq!(status.rtl8821cu_fallback_from_mhz, None);
+        assert_eq!(Config::load(&path).unwrap().rtl8821cu_width_mhz, 20);
+        assert_eq!(obs.borrow().stops, 1);
     }
 
     #[test]
-    fn rtl8821cu_width_trial_rolls_back_only_after_an_explicit_start_failure() {
+    fn rtl8821cu_width_trial_falls_back_only_after_an_explicit_start_failure() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         let obs = Rc::new(RefCell::new(Observed {
@@ -1033,13 +1050,13 @@ mod tests {
         assert_eq!(status.state, "error");
         assert_eq!(status.rtl8821cu_width_mhz, Some(20));
         assert!(status.error.unwrap().contains("80 MHz startup failed"));
-        assert_eq!(Config::load(&path).unwrap().rtl8821cu_width_mhz, 20);
+        assert_eq!(Config::load(&path).unwrap().rtl8821cu_width_mhz, 80);
         s.tick(secs(133));
         assert_eq!(obs.borrow().usb_start_widths, vec![20, 80, 20]);
     }
 
     #[test]
-    fn persisted_wide_startup_failure_recovers_after_a_service_restart() {
+    fn saved_width_survives_fallback_and_can_be_retried() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         Config {
@@ -1069,13 +1086,45 @@ mod tests {
         obs.borrow_mut().exited = true;
         s.tick(secs(9));
         assert_eq!(s.status().rtl8821cu_width_mhz, Some(20));
+        assert_eq!(s.status().rtl8821cu_fallback_from_mhz, Some(80));
         assert_eq!(s.status().rtl8821cu_startup, None);
-        assert_eq!(Config::load(&path).unwrap().rtl8821cu_width_mhz, 20);
+        let saved = Config::load(&path).unwrap();
+        assert_eq!(saved.rtl8821cu_width_mhz, 80);
         s.tick(secs(11));
         assert_eq!(obs.borrow().usb_start_widths, vec![80, 20]);
         assert_eq!(s.status().rtl8821cu_startup.unwrap().percent, 5);
         s.tick(secs(25));
         assert_eq!(s.status().rtl8821cu_startup.unwrap().percent, 5);
+
+        obs.borrow_mut().usb_target_pending = false;
+        s.tick(secs(26));
+        let status = s.command(
+            request(r#"{"cmd":"set-radio","channel":149,"rtl8821cuWidthMhz":80}"#),
+            secs(27),
+        );
+        assert_eq!(status.state, "stopping");
+        assert_eq!(status.rtl8821cu_width_mhz, Some(80));
+        assert_eq!(status.rtl8821cu_fallback_from_mhz, None);
+        obs.borrow_mut().exited = true;
+        s.tick(secs(28));
+        s.tick(secs(29));
+        assert_eq!(s.status().state, "running");
+        assert_eq!(obs.borrow().usb_start_widths, vec![80, 20, 80]);
+
+        obs.borrow_mut().exited = true;
+        s.tick(secs(30));
+        assert_eq!(s.status().rtl8821cu_fallback_from_mhz, None);
+        obs.borrow_mut().usb_target_pending = true;
+        s.tick(secs(32));
+        assert_eq!(s.status().state, "starting");
+        obs.borrow_mut().exited = true;
+        s.tick(secs(33));
+        assert_eq!(s.status().rtl8821cu_fallback_from_mhz, Some(80));
+        assert_eq!(Config::load(&path).unwrap().rtl8821cu_width_mhz, 80);
+
+        let fresh = Supervisor::new(Fake(obs), saved, path);
+        assert_eq!(fresh.status().rtl8821cu_width_mhz, Some(80));
+        assert_eq!(fresh.status().rtl8821cu_fallback_from_mhz, None);
     }
 
     #[test]

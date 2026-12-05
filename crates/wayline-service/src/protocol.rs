@@ -75,6 +75,8 @@ pub struct Status {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rtl8821cu_width_mhz: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rtl8821cu_fallback_from_mhz: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rtl8821cu_startup: Option<Rtl8821cuStartup>,
     #[serde(default)]
     pub target: Option<String>,
@@ -113,6 +115,7 @@ mod tests {
             port: None,
             channel: 6,
             rtl8821cu_width_mhz: None,
+            rtl8821cu_fallback_from_mhz: None,
             rtl8821cu_startup: None,
             target: None,
             awdl0: false,

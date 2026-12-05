@@ -25,6 +25,7 @@ pub struct LinkStatus {
     pub port: Option<String>,
     pub channel: u16,
     pub rtl8821cu_width_mhz: Option<u16>,
+    pub rtl8821cu_fallback_from_mhz: Option<u16>,
     pub rtl8821cu_startup: Option<Rtl8821cuStartup>,
     pub target: Option<String>,
     pub awdl0: bool,
@@ -37,6 +38,7 @@ impl From<Status> for LinkStatus {
             port: status.port,
             channel: status.channel,
             rtl8821cu_width_mhz: status.rtl8821cu_width_mhz,
+            rtl8821cu_fallback_from_mhz: status.rtl8821cu_fallback_from_mhz,
             rtl8821cu_startup: status.rtl8821cu_startup,
             target: status.target,
             awdl0: status.awdl0,
@@ -244,7 +246,9 @@ impl From<&LinkStatus> for RadioChange {
     fn from(status: &LinkStatus) -> Self {
         Self {
             channel: status.channel,
-            width_mhz: status.rtl8821cu_width_mhz,
+            width_mhz: status
+                .rtl8821cu_fallback_from_mhz
+                .or(status.rtl8821cu_width_mhz),
         }
     }
 }

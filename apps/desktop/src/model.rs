@@ -560,6 +560,7 @@ mod tests {
             files: vec!["photo.png".into()],
             status: Some(Ok(crate::backend::LinkStatus {
                 rtl8821cu_width_mhz: None,
+                rtl8821cu_fallback_from_mhz: None,
                 rtl8821cu_startup: None,
                 state: "running".into(),
                 port: None,

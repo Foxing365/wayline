@@ -1418,6 +1418,7 @@ impl Capsule {
                     6 => change.width_mhz.unwrap_or(20) == 20,
                     44 | 149 => {
                         (current.width_mhz.is_some() && change.width_mhz == Some(20))
+                            || status.rtl8821cu_fallback_from_mhz.is_some()
                             || (status.ready()
                                 && matches!(
                                     status.target.as_deref(),
@@ -1427,7 +1428,9 @@ impl Capsule {
                     _ => false,
                 };
                 valid_channel
-                    && current != change
+                    && (current != change
+                        || (self.radio_draft.is_some()
+                            && status.rtl8821cu_fallback_from_mhz.is_some()))
                     && change.width_mhz.is_some() == current.width_mhz.is_some()
             })
     }
@@ -2927,6 +2930,9 @@ impl Capsule {
         };
         if let Some(width) = status.and_then(|status| status.rtl8821cu_width_mhz) {
             status_text.push_str(&format!(" · {width} MHz"));
+        }
+        if let Some(width) = status.and_then(|status| status.rtl8821cu_fallback_from_mhz) {
+            status_text.push_str(&format!(" · {} {width} MHz", text.radio_configured));
         }
         let has_5ghz = matches!(target, Some("esp32c5" | "rtl8821cu"))
             || status.is_some_and(|status| status.rtl8821cu_width_mhz.is_some());

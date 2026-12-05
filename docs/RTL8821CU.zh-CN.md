@@ -50,7 +50,7 @@ AWDL 用信道 6（2.4 GHz）、44 和 149（5 GHz）进行发现和同步。App
 
 无线设置显示 USB 启动阶段和耗时。百分比按桥接启动、网卡初始化、校验助手、准备 AWDL 接口、服务就绪这几个检查点推进。USB 助手初始化花多久由设备决定。只有服务确认当前桥接实例的 AWDL 接口上线，进度才到 100%。
 
-Wayline 的 RTL8821CU AirDrop 后端默认使用 20 MHz。设置 → 无线频段与信道 → 监听带宽可选择 20、40 或 80 MHz。40/80 MHz 是 5 GHz 信道 44、149 的实验档，切换会重启 USB 无线后端。启动明确失败时，服务会尝试恢复 20 MHz。下次回到信道 6 前需先选择 20 MHz。该选项设置监听宽度，发送仍使用配置的 Legacy 或 HT20 速率。RTL8821CU 的 80 MHz 物理层标称上限为 433.3 Mbit/s，160 MHz 超出硬件规格。[RTL8821CU 模组规格书](https://fccid.io/m/274b8325ef6cf030bd750065fe550302dc7bc61764fd653d060b45ccd53245c8.pdf)
+Wayline 的 RTL8821CU AirDrop 后端默认使用 20 MHz。设置 → 无线频段与信道 → 监听带宽可选择 20、40 或 80 MHz。40/80 MHz 是 5 GHz 信道 44、149 的实验档，切换会重启 USB 无线后端。启动失败时，服务会临时尝试 20 MHz，设置会同时显示当前带宽和已保存带宽。重新保存原带宽或重启服务可再试一次。回到信道 6 时使用 20 MHz。该选项设置监听宽度，发送仍使用配置的 Legacy 或 HT20 速率。RTL8821CU 的 80 MHz 物理层标称上限为 433.3 Mbit/s，160 MHz 超出硬件规格。[RTL8821CU 模组规格书](https://fccid.io/m/274b8325ef6cf030bd750065fe550302dc7bc61764fd653d060b45ccd53245c8.pdf)
 
 DropBridge 用同款芯片在 40 MHz 完成过传输，后续长期测试出现降速和停顿，因此默认退回 20 MHz。80 MHz 在校正中心信道后仍未通过 iPhone 发现。搜不到设备或传输失败时可切回 20 MHz。同一轮吞吐对照只改变带宽、速率、定时或 MTU 其中一项。[40 MHz 测试](https://github.com/ndpyzwy-0w0/DropBridge/blob/main/docs/STATUS.md#4-关键配置由监管程序固定) · [80 MHz 实机记录](https://github.com/ndpyzwy-0w0/DropBridge/blob/main/evidence/airdrop-userspace-width80-attempt.txt)
 
